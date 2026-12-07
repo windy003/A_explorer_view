@@ -48,7 +48,7 @@ class FileListAdapter(
         val file = item.file
         when {
             item.isDirectory -> {
-                holder.icon.setImageResource(R.drawable.ic_folder)
+                ThumbnailLoader.setStaticIcon(holder.icon, R.drawable.ic_folder)
             }
             ThumbnailLoader.isImage(file) -> {
                 ThumbnailLoader.load(context, file, holder.icon, R.drawable.ic_file)
@@ -57,7 +57,7 @@ class FileListAdapter(
                 ThumbnailLoader.load(context, file, holder.icon, R.drawable.ic_file)
             }
             else -> {
-                holder.icon.setImageResource(R.drawable.ic_file)
+                ThumbnailLoader.setStaticIcon(holder.icon, R.drawable.ic_file)
             }
         }
 

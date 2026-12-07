@@ -26,20 +26,29 @@ object ThumbnailLoader {
 
     fun isApk(file: File): Boolean = file.extension.lowercase() == "apk"
 
+    /** 设置普通静态图标。同时清掉 tag，避免之前未完成的异步加载把图标覆盖掉。 */
+    fun setStaticIcon(imageView: ImageView, resId: Int) {
+        imageView.tag = null
+        imageView.setImageResource(resId)
+    }
+
     /**
      * 异步加载缩略图到 ImageView。
-     * 用 file.absolutePath 作为 tag 防止图片错位。
+     * 用 路径+修改时间+大小 作为 tag 防止图片错位，也能识别同一路径下被替换的文件。
      */
     fun load(context: Context, file: File, imageView: ImageView, placeholderRes: Int) {
-        val key = file.absolutePath
+        val key = cacheKey(file)
+
+        // 先认领这个 ImageView，无论后面命中缓存还是异步加载，
+        // 之前绑定到别的文件上的加载任务都会因为 tag 不匹配而放弃回填。
+        imageView.tag = key
+
         val cached = cache.get(key)
         if (cached != null) {
             imageView.setImageBitmap(cached)
             return
         }
 
-        // 打标记，防止 RecyclerView 复用时图片错位
-        imageView.tag = key
         imageView.setImageResource(placeholderRes)
 
         val appContext = context.applicationContext
@@ -65,6 +74,9 @@ object ThumbnailLoader {
             }
         }
     }
+
+    private fun cacheKey(file: File): String =
+        "${file.absolutePath}|${file.lastModified()}|${file.length()}"
 
     private fun loadImageThumbnail(file: File): Bitmap? {
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
