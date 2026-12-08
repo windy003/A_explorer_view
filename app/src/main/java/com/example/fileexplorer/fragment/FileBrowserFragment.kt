@@ -3,6 +3,8 @@ package com.example.fileexplorer.fragment
 import android.app.ProgressDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.ResolveInfo
+import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
 import android.view.LayoutInflater
@@ -346,9 +348,7 @@ class FileBrowserFragment : Fragment() {
 
     private fun openFile(item: FileItem) {
         if (isEditableText(item.name)) {
-            startActivity(Intent(requireContext(), TextEditorActivity::class.java).apply {
-                putExtra(TextEditorActivity.EXTRA_PATH, item.file.absolutePath)
-            })
+            showTextOpenChooser(item)
             return
         }
 
@@ -372,12 +372,104 @@ class FileBrowserFragment : Fragment() {
             Toast.makeText(context, "不支持的文件类型", Toast.LENGTH_SHORT).show()
             return
         }
+        viewWithOtherApp(item.file, mime)
+    }
 
+    // -------- 文本文件打开方式 --------
+
+    private fun showTextOpenChooser(item: FileItem) {
+        AlertDialog.Builder(requireContext())
+            .setTitle(item.name)
+            .setItems(arrayOf("用内置编辑器打开", "用浏览器打开")) { _, which ->
+                when (which) {
+                    0 -> startActivity(Intent(requireContext(), TextEditorActivity::class.java).apply {
+                        putExtra(TextEditorActivity.EXTRA_PATH, item.file.absolutePath)
+                    })
+                    else -> openInBrowser(item.file)
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    /** 列出手机上安装的所有浏览器供用户选择；找不到浏览器时退回系统应用选择器 */
+    private fun openInBrowser(file: File) {
+        val uri = try {
+            FileProvider.getUriForFile(
+                requireContext(),
+                "${requireContext().packageName}.fileprovider",
+                file
+            )
+        } catch (e: IllegalArgumentException) {
+            Toast.makeText(context, "无法读取该文件", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val pm = requireContext().packageManager
+        val browsers = getInstalledBrowsers()
+
+        if (browsers.isEmpty()) {
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "text/plain")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            try {
+                startActivity(Intent.createChooser(intent, "选择应用打开"))
+            } catch (e: ActivityNotFoundException) {
+                Toast.makeText(context, "未找到可以打开此文件的应用", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+
+        val labels = browsers.map { it.loadLabel(pm).toString() }.toTypedArray()
+        AlertDialog.Builder(requireContext())
+            .setTitle("选择浏览器")
+            .setItems(labels) { _, which ->
+                val info = browsers[which].activityInfo
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "text/plain")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    setClassName(info.packageName, info.name)
+                }
+                try {
+                    startActivity(intent)
+                } catch (e: ActivityNotFoundException) {
+                    Toast.makeText(context, "该浏览器无法打开此文件", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    /** 查询手机上安装的所有浏览器（按包名去重） */
+    private fun getInstalledBrowsers(): List<ResolveInfo> {
+        val pm = requireContext().packageManager
+        val ownPackage = requireContext().packageName
+        val browsers = LinkedHashMap<String, ResolveInfo>()
+
+        fun addAll(intent: Intent) {
+            pm.queryIntentActivities(intent, 0).forEach { info ->
+                val pkg = info.activityInfo.packageName
+                if (pkg != ownPackage && pkg !in browsers) browsers[pkg] = info
+            }
+        }
+
+        // 先收能处理网页链接的应用（优先使用其 VIEW 入口来启动）
+        listOf("http", "https").forEach { scheme ->
+            val uri = Uri.parse("$scheme://www.example.com")
+            addAll(Intent(Intent.ACTION_VIEW, uri))
+            addAll(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
+        }
+        // 再补充声明了“浏览器应用”分类的应用（部分浏览器没有 http/https 过滤器）
+        addAll(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_BROWSER))
+        return browsers.values.toList()
+    }
+
+    private fun viewWithOtherApp(file: File, mime: String) {
         try {
             val uri = FileProvider.getUriForFile(
                 requireContext(),
                 "${requireContext().packageName}.fileprovider",
-                item.file
+                file
             )
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, mime)
