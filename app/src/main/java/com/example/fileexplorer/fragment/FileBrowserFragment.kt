@@ -392,8 +392,28 @@ class FileBrowserFragment : Fragment() {
             .show()
     }
 
+    /**
+     * 浏览器会按文件名后缀决定“直接显示”还是“下载”（例如 .srt 可能被当成下载），
+     * 而 content:// URI 的下载通常会因权限问题失败。因此非 .txt 文件先在缓存目录
+     * 生成一个 .txt 副本再分享，保证浏览器像打开 txt 一样直接显示内容。
+     */
+    private fun toBrowserViewableFile(file: File): File? {
+        if (file.name.endsWith(".txt", ignoreCase = true)) return file
+        return try {
+            val dir = File(requireContext().cacheDir, "browser_preview")
+            dir.mkdirs()
+            val dest = File(dir, "${file.name}.txt")
+            file.copyTo(dest, overwrite = true)
+            dest
+        } catch (e: Exception) {
+            Toast.makeText(context, "无法读取该文件：${e.message}", Toast.LENGTH_SHORT).show()
+            null
+        }
+    }
+
     /** 列出手机上安装的所有浏览器供用户选择；找不到浏览器时退回系统应用选择器 */
-    private fun openInBrowser(file: File) {
+    private fun openInBrowser(sourceFile: File) {
+        val file = toBrowserViewableFile(sourceFile) ?: return
         val uri = try {
             FileProvider.getUriForFile(
                 requireContext(),
@@ -410,7 +430,8 @@ class FileBrowserFragment : Fragment() {
         if (browsers.isEmpty()) {
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, "text/plain")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                // 在浏览器自己的任务栈中打开，避免占用 explorer 的任务
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             try {
                 startActivity(Intent.createChooser(intent, "选择应用打开"))
@@ -427,7 +448,8 @@ class FileBrowserFragment : Fragment() {
                 val info = browsers[which].activityInfo
                 val intent = Intent(Intent.ACTION_VIEW).apply {
                     setDataAndType(uri, "text/plain")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    // 在浏览器自己的任务栈中打开，避免占用 explorer 的任务
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     setClassName(info.packageName, info.name)
                 }
                 try {
@@ -489,7 +511,7 @@ class FileBrowserFragment : Fragment() {
     private fun isEditableText(fileName: String): Boolean {
         val ext = fileName.substringAfterLast('.', "").lowercase()
         return ext in setOf(
-            "txt", "log", "md", "csv", "json", "xml",
+            "txt", "log", "md", "csv", "json", "xml", "srt",
             "java", "kt", "py", "c", "cpp", "h", "js", "css"
         )
     }
@@ -523,7 +545,7 @@ class FileBrowserFragment : Fragment() {
             "wma"         -> "audio/x-ms-wma"
             "opus"        -> "audio/opus"
             // 文本
-            "txt", "log", "md", "csv"          -> "text/plain"
+            "txt", "log", "md", "csv", "srt"   -> "text/plain"
             "html", "htm"                       -> "text/html"
             "mht", "mhtml"                       -> "multipart/related"
             "xml"                               -> "text/xml"
