@@ -67,4 +67,26 @@ object PrefsManager {
 
     fun getTabPath(tabIndex: Int): String? =
         prefs.getString(KEY_TAB_PATH_PREFIX + tabIndex, null)
+
+    // ---- 文件默认打开应用 ----
+
+    private const val KEY_DEFAULT_OPEN_PREFIX = "default_open_"
+
+    fun saveDefaultOpenApp(ext: String, packageName: String, className: String) {
+        prefs.edit()
+            .putString(KEY_DEFAULT_OPEN_PREFIX + ext.lowercase(), "$packageName/$className")
+            .apply()
+    }
+
+    /** 返回 (packageName, className)，未设置时返回 null */
+    fun getDefaultOpenApp(ext: String): Pair<String, String>? {
+        val raw = prefs.getString(KEY_DEFAULT_OPEN_PREFIX + ext.lowercase(), null) ?: return null
+        val parts = raw.split("/", limit = 2)
+        if (parts.size != 2 || parts[0].isEmpty() || parts[1].isEmpty()) return null
+        return parts[0] to parts[1]
+    }
+
+    fun clearDefaultOpenApp(ext: String) {
+        prefs.edit().remove(KEY_DEFAULT_OPEN_PREFIX + ext.lowercase()).apply()
+    }
 }

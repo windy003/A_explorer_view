@@ -50,6 +50,7 @@ class FileBrowserFragment : Fragment() {
     private lateinit var selectionBar: LinearLayout
     private lateinit var tvSelectedCount: TextView
     private lateinit var btnRename: MaterialButton
+    private lateinit var btnOpenWith: MaterialButton
     private lateinit var swipeRefresh: SwipeRefreshLayout
 
     private var currentDir: File = Environment.getExternalStorageDirectory()
@@ -83,6 +84,7 @@ class FileBrowserFragment : Fragment() {
         selectionBar = view.findViewById(R.id.selectionBar)
         tvSelectedCount = view.findViewById(R.id.tvSelectedCount)
         btnRename = view.findViewById(R.id.btnRename)
+        btnOpenWith = view.findViewById(R.id.btnOpenWith)
         swipeRefresh = view.findViewById(R.id.swipeRefresh)
         swipeRefresh.setOnRefreshListener {
             loadFiles()
@@ -110,6 +112,10 @@ class FileBrowserFragment : Fragment() {
                 tvSelectedCount.text = "已选 $count 项"
                 // 重命名只在选中恰好 1 个时可用
                 btnRename.visibility = if (count == 1) View.VISIBLE else View.GONE
+                // “用...打开”仅对单个 mp4 文件显示
+                val single = if (count == 1) adapter.getSelectedItems().firstOrNull() else null
+                btnOpenWith.visibility =
+                    if (single != null && isMp4(single)) View.VISIBLE else View.GONE
                 if (count == 0 && adapter.isSelectionMode) {
                     adapter.exitSelectionMode()
                     hideSelectionBar()
@@ -119,6 +125,7 @@ class FileBrowserFragment : Fragment() {
         recyclerView.adapter = adapter
 
         view.findViewById<View>(R.id.btnSelectAll).setOnClickListener { adapter.selectAll() }
+        view.findViewById<View>(R.id.btnOpenWith).setOnClickListener { doOpenWith() }
         view.findViewById<View>(R.id.btnRename).setOnClickListener { doRename() }
         view.findViewById<View>(R.id.btnCompress).setOnClickListener { doCompress() }
         view.findViewById<View>(R.id.btnCopy).setOnClickListener { doCopy() }
@@ -367,12 +374,93 @@ class FileBrowserFragment : Fragment() {
             return
         }
 
+        if (isMp4(item)) {
+            val saved = PrefsManager.getDefaultOpenApp("mp4")
+            if (saved != null && openWithApp(item.file, saved.first, saved.second)) return
+        }
+
         val mime = getMimeType(item.name)
         if (mime == null) {
             Toast.makeText(context, "不支持的文件类型", Toast.LENGTH_SHORT).show()
             return
         }
         viewWithOtherApp(item.file, mime)
+    }
+
+    // -------- mp4 默认打开应用 --------
+
+    private fun isMp4(item: FileItem): Boolean =
+        !item.isDirectory && item.name.endsWith(".mp4", ignoreCase = true)
+
+    /** 长按选中单个 mp4 后选择默认打开应用，之后单击该类型文件直接用它打开 */
+    private fun doOpenWith() {
+        val item = adapter.getSelectedItems().firstOrNull() ?: return
+        if (!isMp4(item)) return
+
+        val uri = try {
+            FileProvider.getUriForFile(
+                requireContext(),
+                "${requireContext().packageName}.fileprovider",
+                item.file
+            )
+        } catch (e: IllegalArgumentException) {
+            Toast.makeText(context, "无法读取该文件", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val pm = requireContext().packageManager
+        val ownPackage = requireContext().packageName
+        val apps = LinkedHashMap<String, ResolveInfo>()
+        val probe = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/mp4")
+        pm.queryIntentActivities(probe, 0).forEach { info ->
+            val pkg = info.activityInfo.packageName
+            if (pkg != ownPackage && pkg !in apps) apps[pkg] = info
+        }
+        if (apps.isEmpty()) {
+            Toast.makeText(context, "未找到可以打开此文件的应用", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val list = apps.values.toList()
+        val labels = list.map { it.loadLabel(pm).toString() }.toTypedArray()
+        AlertDialog.Builder(requireContext())
+            .setTitle("选择默认打开 mp4 的应用")
+            .setItems(labels) { _, which ->
+                val info = list[which].activityInfo
+                PrefsManager.saveDefaultOpenApp("mp4", info.packageName, info.name)
+                adapter.exitSelectionMode()
+                hideSelectionBar()
+                Toast.makeText(context, "已设为默认，单击 mp4 文件即可用它打开", Toast.LENGTH_SHORT).show()
+                openWithApp(item.file, info.packageName, info.name)
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun openWithApp(file: File, packageName: String, className: String): Boolean {
+        val uri = try {
+            FileProvider.getUriForFile(
+                requireContext(),
+                "${requireContext().packageName}.fileprovider",
+                file
+            )
+        } catch (e: IllegalArgumentException) {
+            Toast.makeText(context, "无法读取该文件", Toast.LENGTH_SHORT).show()
+            return false
+        }
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "video/mp4")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            setClassName(packageName, className)
+        }
+        return try {
+            startActivity(intent)
+            true
+        } catch (e: Exception) {
+            PrefsManager.clearDefaultOpenApp("mp4")
+            Toast.makeText(context, "默认应用不可用，请重新选择打开方式", Toast.LENGTH_SHORT).show()
+            false
+        }
     }
 
     // -------- 文本文件打开方式 --------
