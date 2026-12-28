@@ -112,10 +112,10 @@ class FileBrowserFragment : Fragment() {
                 tvSelectedCount.text = "已选 $count 项"
                 // 重命名只在选中恰好 1 个时可用
                 btnRename.visibility = if (count == 1) View.VISIBLE else View.GONE
-                // “用...打开”仅对单个 mp4 文件显示
+                // “用...打开”仅对单个 mp4 / srt 文件显示
                 val single = if (count == 1) adapter.getSelectedItems().firstOrNull() else null
                 btnOpenWith.visibility =
-                    if (single != null && isMp4(single)) View.VISIBLE else View.GONE
+                    if (single != null && (isMp4(single) || isSrt(single))) View.VISIBLE else View.GONE
                 if (count == 0 && adapter.isSelectionMode) {
                     adapter.exitSelectionMode()
                     hideSelectionBar()
@@ -354,6 +354,22 @@ class FileBrowserFragment : Fragment() {
     // -------- 解压 --------
 
     private fun openFile(item: FileItem) {
+        if (isSrt(item)) {
+            val saved = PrefsManager.getDefaultOpenApp("srt")
+            if (saved != null) {
+                val (pkg, cls) = saved
+                if (pkg == requireContext().packageName && cls == TextEditorActivity::class.java.name) {
+                    openInTextEditor(item.file)
+                    return
+                }
+                if (openSrtWithBrowser(item.file, pkg, cls)) return
+                PrefsManager.clearDefaultOpenApp("srt")
+                Toast.makeText(context, "默认应用不可用，请重新选择打开方式", Toast.LENGTH_SHORT).show()
+            }
+            showTextOpenChooser(item)
+            return
+        }
+
         if (isEditableText(item.name)) {
             showTextOpenChooser(item)
             return
@@ -392,9 +408,17 @@ class FileBrowserFragment : Fragment() {
     private fun isMp4(item: FileItem): Boolean =
         !item.isDirectory && item.name.endsWith(".mp4", ignoreCase = true)
 
-    /** 长按选中单个 mp4 后选择默认打开应用，之后单击该类型文件直接用它打开 */
+    private fun isSrt(item: FileItem): Boolean =
+        !item.isDirectory && item.name.endsWith(".srt", ignoreCase = true)
+
+    /** 长按选中单个 mp4 / srt 后选择默认打开应用，之后单击该类型文件直接用它打开 */
     private fun doOpenWith() {
         val item = adapter.getSelectedItems().firstOrNull() ?: return
+        if (isSrt(item)) {
+            // 显示现有的文本打开方式选择界面，选择结果保存为 srt 默认打开方式
+            showTextOpenChooser(item, saveSrtDefault = true)
+            return
+        }
         if (!isMp4(item)) return
 
         val uri = try {
@@ -465,15 +489,30 @@ class FileBrowserFragment : Fragment() {
 
     // -------- 文本文件打开方式 --------
 
-    private fun showTextOpenChooser(item: FileItem) {
+    private fun openInTextEditor(file: File) {
+        startActivity(Intent(requireContext(), TextEditorActivity::class.java).apply {
+            putExtra(TextEditorActivity.EXTRA_PATH, file.absolutePath)
+        })
+    }
+
+    private fun showTextOpenChooser(item: FileItem, saveSrtDefault: Boolean = isSrt(item)) {
         AlertDialog.Builder(requireContext())
             .setTitle(item.name)
             .setItems(arrayOf("用内置编辑器打开", "用浏览器打开")) { _, which ->
                 when (which) {
-                    0 -> startActivity(Intent(requireContext(), TextEditorActivity::class.java).apply {
-                        putExtra(TextEditorActivity.EXTRA_PATH, item.file.absolutePath)
-                    })
-                    else -> openInBrowser(item.file)
+                    0 -> {
+                        if (saveSrtDefault) {
+                            PrefsManager.saveDefaultOpenApp(
+                                "srt",
+                                requireContext().packageName,
+                                TextEditorActivity::class.java.name
+                            )
+                            adapter.exitSelectionMode()
+                            hideSelectionBar()
+                        }
+                        openInTextEditor(item.file)
+                    }
+                    else -> openInBrowser(item.file, saveBrowserAsDefault = saveSrtDefault)
                 }
             }
             .setNegativeButton("取消", null)
@@ -499,8 +538,42 @@ class FileBrowserFragment : Fragment() {
         }
     }
 
+    /** 使用已保存的默认浏览器打开 srt 文件，失败时返回 false */
+    private fun openSrtWithBrowser(sourceFile: File, packageName: String, className: String): Boolean {
+        val file = toBrowserViewableFile(sourceFile) ?: return false
+        val uri = try {
+            FileProvider.getUriForFile(
+                requireContext(),
+                "${requireContext().packageName}.fileprovider",
+                file
+            )
+        } catch (e: IllegalArgumentException) {
+            Toast.makeText(context, "无法读取该文件", Toast.LENGTH_SHORT).show()
+            return false
+        }
+        return launchInBrowser(uri, packageName, className)
+    }
+
+    private fun launchInBrowser(uri: Uri, packageName: String, className: String): Boolean {
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "text/plain")
+            // 在浏览器自己的任务栈中打开，避免占用 explorer 的任务
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            setClassName(packageName, className)
+        }
+        return try {
+            startActivity(intent)
+            true
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(context, "该浏览器无法打开此文件", Toast.LENGTH_SHORT).show()
+            false
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     /** 列出手机上安装的所有浏览器供用户选择；找不到浏览器时退回系统应用选择器 */
-    private fun openInBrowser(sourceFile: File) {
+    private fun openInBrowser(sourceFile: File, saveBrowserAsDefault: Boolean = false) {
         val file = toBrowserViewableFile(sourceFile) ?: return
         val uri = try {
             FileProvider.getUriForFile(
@@ -534,17 +607,12 @@ class FileBrowserFragment : Fragment() {
             .setTitle("选择浏览器")
             .setItems(labels) { _, which ->
                 val info = browsers[which].activityInfo
-                val intent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, "text/plain")
-                    // 在浏览器自己的任务栈中打开，避免占用 explorer 的任务
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    setClassName(info.packageName, info.name)
+                if (saveBrowserAsDefault) {
+                    PrefsManager.saveDefaultOpenApp("srt", info.packageName, info.name)
+                    adapter.exitSelectionMode()
+                    hideSelectionBar()
                 }
-                try {
-                    startActivity(intent)
-                } catch (e: ActivityNotFoundException) {
-                    Toast.makeText(context, "该浏览器无法打开此文件", Toast.LENGTH_SHORT).show()
-                }
+                launchInBrowser(uri, info.packageName, info.name)
             }
             .setNegativeButton("取消", null)
             .show()
